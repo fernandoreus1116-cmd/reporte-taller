@@ -334,6 +334,19 @@ global.buildWorkbook=buildWorkbook;
   </div>
 
   <div class="card">
+    <div class="secbar">🔄 SINCRONIZACIÓN (todos los dispositivos)</div>
+    <div class="pad">
+      <div class="mini">Conecte su hoja de Google (Apps Script) para ver los mismos datos en el teléfono y la computadora. Pegue la URL del Web App una vez en cada dispositivo.</div>
+      <div class="field"><label>URL del Web App (termina en /exec)</label><input id="syncUrl" placeholder="https://script.google.com/macros/s/..../exec"></div>
+      <div style="display:flex;gap:8px">
+        <button class="addbtn" id="syncSave" style="margin-top:0;flex:1">Conectar</button>
+        <button class="btn-save" id="syncNow" style="margin-top:0;flex:1">🔄 Sincronizar ahora</button>
+      </div>
+      <div class="mini" id="syncStatus" style="margin-top:8px">Sin conectar (los datos se guardan solo en este dispositivo).</div>
+    </div>
+  </div>
+
+  <div class="card">
     <div class="secbar">📊 RESUMEN DEL DÍA</div>
     <div class="kpis">
       <div class="kpi k-total"><div class="n" id="kTotal">0</div><div class="l">Total OT del Día</div></div>
@@ -502,15 +515,19 @@ function normalize(s){
   if(!s.draft)s.draft=newOt();
   if(!s.responsable)s.responsable='Lester Dionicio';
   if(!s.elaborado)s.elaborado=s.responsable;
-  s.ordenes.forEach(o=>{if(o.fechaFin===undefined)o.fechaFin='';if(o.fecha===undefined)o.fecha=s.fechaActual;});
+  s.ordenes.forEach(o=>{if(o.fechaFin===undefined)o.fechaFin='';if(o.fecha===undefined)o.fecha=s.fechaActual;if(!o.id)o.id=uid();if(!o.updatedAt)o.updatedAt=Date.now();});
+  for(const dk in s.dias){if(s.dias[dk]&&!s.dias[dk].updatedAt)s.dias[dk].updatedAt=Date.now();}
+  if(s.syncUrl===undefined)s.syncUrl='';
   return s;
 }
+function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7);}
+function touchDay(){const d=S.dias[S.fechaActual];if(d)d.updatedAt=Date.now();}
 let saveT;
 function save(){clearTimeout(saveT);saveT=setTimeout(()=>{
   try{localStorage.setItem(KEY,JSON.stringify(S));
     $('savedMsg').textContent='Guardado automáticamente · '+new Date().toLocaleTimeString('es-GT');
   }catch(e){$('savedMsg').textContent='⚠ No se pudo guardar (la captura puede ser muy pesada).';}
-},300);}
+},300);schedulePush();}
 
 const $=id=>document.getElementById(id);
 function el(tag,cls,html){const e=document.createElement(tag);if(cls)e.className=cls;if(html!=null)e.innerHTML=html;return e;}
@@ -532,6 +549,7 @@ function renderHeader(){
   $('observaciones').value=day.observaciones;$('obsFinales').value=day.obsFinales;
   $('elaborado').value=S.elaborado;$('vistoBueno').value=day.vistoBueno;
   $('fTipo').innerHTML=opts(TIPOS,S.draft.tipo);$('fEstado').innerHTML=opts(ESTADOS,S.draft.estado);
+  $('syncUrl').value=S.syncUrl||'';
   renderForm();renderCaptura();
 }
 function renderCaptura(){const day=D();
@@ -547,14 +565,14 @@ function saveOt(){
   const d=S.draft;const otv=String(d.ot).trim();
   if(!otv && !d.unidad.trim() && !d.desc.trim()){toast('Complete al menos No. OT, unidad o descripción','warn');return;}
   if(otv && S.ordenes.some(o=>String(o.ot).trim()===otv)){toast('⚠ La orden '+otv+' ya está registrada','warn');return;}
-  S.ordenes.push(Object.assign({fecha:S.fechaActual,fechaFin:''},d));
+  S.ordenes.push(Object.assign({id:uid(),fecha:S.fechaActual,fechaFin:'',updatedAt:Date.now()},d));
   S.draft=newOt();
   $('fTipo').innerHTML=opts(TIPOS,S.draft.tipo);$('fEstado').innerHTML=opts(ESTADOS,S.draft.estado);
   renderForm();renderSaved();recompute();save();
   toast('✓ Orden guardada con éxito');
   $('fOt').focus();window.scrollTo({top:$('fOt').getBoundingClientRect().top+window.scrollY-120,behavior:'smooth'});
 }
-function markFin(gi){S.ordenes[gi].estado='Finalizado';S.ordenes[gi].fechaFin=today();
+function markFin(gi){S.ordenes[gi].estado='Finalizado';S.ordenes[gi].fechaFin=today();S.ordenes[gi].updatedAt=Date.now();
   renderSaved();recompute();save();toast('✓ Orden finalizada ('+fmtShort(today())+')');}
 function markRep(gi){
   const why=prompt('¿Por qué repuesto quedará pendiente? (indique el repuesto)');
@@ -562,6 +580,7 @@ function markRep(gi){
   const o=S.ordenes[gi];o.estado='Pendiente por Repuesto';o.fechaFin='';
   const w=why.trim();
   if(w){const base=(o.obs||'').replace(/\s*·?\s*Pendiente por repuesto:.*/i,'').trim();o.obs=(base?base+' · ':'')+'Pendiente por repuesto: '+w;}
+  o.updatedAt=Date.now();
   renderSaved();recompute();save();toast('Marcada pendiente por repuesto');
 }
 function matchFilters(o){
@@ -612,8 +631,8 @@ function renderList(arr,boxId,fields,maker){
     const d=el('div','ot');
     d.innerHTML=`<div class="ot-head"><span class="ot-num">${maker.label} ${i+1}</span><button class="del" type="button">Eliminar</button></div>`+
       fields.map(f=>`<div class="field"><label>${f.lbl}</label>`+(f.area?`<textarea data-f="${f.k}">${esc(it[f.k])}</textarea>`:`<input data-f="${f.k}" value="${esc(it[f.k])}">`)+`</div>`).join('');
-    d.querySelectorAll('[data-f]').forEach(inp=>inp.addEventListener('input',()=>{it[inp.dataset.f]=inp.value;save();}));
-    d.querySelector('.del').addEventListener('click',()=>{arr.splice(i,1);if(!arr.length)arr.push(maker.blank());renderList(arr,boxId,fields,maker);save();});
+    d.querySelectorAll('[data-f]').forEach(inp=>inp.addEventListener('input',()=>{it[inp.dataset.f]=inp.value;touchDay();save();}));
+    d.querySelector('.del').addEventListener('click',()=>{arr.splice(i,1);if(!arr.length)arr.push(maker.blank());touchDay();renderList(arr,boxId,fields,maker);save();});
     box.appendChild(d);
   });
 }
@@ -626,8 +645,8 @@ function renderCheck(){
         <div><label>Responsable</label><input data-f="responsable" value="${esc(it.responsable)}"></div></div>
       <div class="field"><label>Falla Encontrada</label><input data-f="falla" value="${esc(it.falla)}"></div>
       <div class="field"><label>Observaciones</label><input data-f="obs" value="${esc(it.obs)}"></div>`;
-    d.querySelectorAll('[data-f]').forEach(inp=>inp.addEventListener('input',()=>{it[inp.dataset.f]=inp.value;save();}));
-    d.querySelector('.del').addEventListener('click',()=>{arr.splice(i,1);if(!arr.length)arr.push(newCheck());renderCheck();save();});
+    d.querySelectorAll('[data-f]').forEach(inp=>inp.addEventListener('input',()=>{it[inp.dataset.f]=inp.value;touchDay();save();}));
+    d.querySelector('.del').addEventListener('click',()=>{arr.splice(i,1);if(!arr.length)arr.push(newCheck());touchDay();renderCheck();save();});
     box.appendChild(d);
   });
 }
@@ -664,14 +683,14 @@ function setImageFromFile(file){
   fr.onload=()=>{const im=new Image();im.onload=()=>{
     const max=1500;let w=im.width,h=im.height;if(w>max){h=Math.round(h*max/w);w=max;}
     const cv=document.createElement('canvas');cv.width=w;cv.height=h;cv.getContext('2d').drawImage(im,0,0,w,h);
-    D().captura=cv.toDataURL('image/png');renderCaptura();save();};im.src=fr.result;};
+    D().captura=cv.toDataURL('image/png');touchDay();renderCaptura();save();};im.src=fr.result;};
   fr.readAsDataURL(file);
 }
 const dz=$('dropZone');
 dz.addEventListener('click',e=>{if(e.target.id!=='capDel')$('capInput').click();});
 $('pickBtn').addEventListener('click',e=>{e.stopPropagation();$('capInput').click();});
 $('capInput').addEventListener('change',e=>{if(e.target.files[0])setImageFromFile(e.target.files[0]);e.target.value='';});
-$('capDel').addEventListener('click',e=>{e.stopPropagation();D().captura='';renderCaptura();save();});
+$('capDel').addEventListener('click',e=>{e.stopPropagation();D().captura='';touchDay();renderCaptura();save();});
 dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('over');});
 dz.addEventListener('dragleave',()=>dz.classList.remove('over'));
 dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('over');const f=e.dataTransfer.files&&e.dataTransfer.files[0];if(f)setImageFromFile(f);});
@@ -680,19 +699,19 @@ document.addEventListener('paste',e=>{const items=e.clipboardData&&e.clipboardDa
 
 /* ---- Eventos ---- */
 $('fecha').addEventListener('change',e=>{S.fechaActual=e.target.value||today();D();renderAll();save();});
-$('turno').addEventListener('change',e=>{D().turno=e.target.value;save();});
+$('turno').addEventListener('change',e=>{D().turno=e.target.value;touchDay();save();});
 $('responsable').addEventListener('input',e=>{S.responsable=e.target.value;save();});
 $('elaborado').addEventListener('input',e=>{S.elaborado=e.target.value;save();});
-$('observaciones').addEventListener('input',e=>{D().observaciones=e.target.value;save();});
-$('obsFinales').addEventListener('input',e=>{D().obsFinales=e.target.value;save();});
-$('vistoBueno').addEventListener('input',e=>{D().vistoBueno=e.target.value;save();});
+$('observaciones').addEventListener('input',e=>{D().observaciones=e.target.value;touchDay();save();});
+$('obsFinales').addEventListener('input',e=>{D().obsFinales=e.target.value;touchDay();save();});
+$('vistoBueno').addEventListener('input',e=>{D().vistoBueno=e.target.value;touchDay();save();});
 $('fltEstado').addEventListener('change',renderSaved);
 $('fltArea').addEventListener('change',renderSaved);
 $('fltPrev').addEventListener('change',renderSaved);
 $('saveOt').addEventListener('click',saveOt);
-$('addAsis').addEventListener('click',()=>{D().asistencias.push({unidad:'',trabajos:''});renderAsis();save();});
-$('addPend').addEventListener('click',()=>{D().pendientes.push({unidad:'',detalle:''});renderPend();save();});
-$('addCheck').addEventListener('click',()=>{D().checklist.push(newCheck());renderCheck();save();});
+$('addAsis').addEventListener('click',()=>{D().asistencias.push({unidad:'',trabajos:''});touchDay();renderAsis();save();});
+$('addPend').addEventListener('click',()=>{D().pendientes.push({unidad:'',detalle:''});touchDay();renderPend();save();});
+$('addCheck').addEventListener('click',()=>{D().checklist.push(newCheck());touchDay();renderCheck();save();});
 $('btnNuevo').addEventListener('click',()=>{S.fechaActual=today();D();renderAll();save();window.scrollTo(0,0);toast('Mostrando el día de hoy');});
 $('btnExport').addEventListener('click',async()=>{
   const btn=$('btnExport');const old=btn.textContent;btn.textContent='Generando…';btn.disabled=true;
@@ -746,8 +765,68 @@ $('btnRestore').addEventListener('click',()=>$('restoreFile').click());
 $('restoreFile').addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;const fr=new FileReader();fr.onload=()=>doRestore(fr.result);fr.readAsText(f);e.target.value='';});
 $('btnRestoreText').addEventListener('click',()=>{const t=$('backupText').value.trim();if(!t){toast('Pegue primero el respaldo en el cuadro de texto','warn');return;}doRestore(t);});
 
+/* ---- Sincronización con Google Apps Script ---- */
+let pushT=null,pulling=false;
+function syncOn(){return !!(S.syncUrl&&/^https?:\/\//.test(S.syncUrl));}
+function setSyncStatus(m){const e=$('syncStatus');if(e)e.textContent=m;}
+function stripForSync(){
+  const dias={};
+  for(const d in S.dias){const o=Object.assign({},S.dias[d]);delete o.captura;dias[d]=o;}
+  return JSON.stringify({ordenes:S.ordenes,dias:dias});
+}
+function mergeRemote(remote){
+  if(!remote||typeof remote!=='object')return;
+  const map={};S.ordenes.forEach(o=>{if(!o.id)o.id=uid();map[o.id]=o;});
+  (remote.ordenes||[]).forEach(o=>{if(!o.id)return;const e=map[o.id];if(!e||(o.updatedAt||0)>(e.updatedAt||0))map[o.id]=o;});
+  S.ordenes=Object.keys(map).map(k=>map[k]);
+  const rd=remote.dias||{};
+  for(const d in rd){
+    const localCap=(S.dias[d]||{}).captura||'';
+    const e=S.dias[d];
+    if(!e||((rd[d].updatedAt||0)>(e.updatedAt||0))){S.dias[d]=Object.assign({},rd[d]);if(!S.dias[d].captura)S.dias[d].captura=localCap;}
+  }
+}
+async function pull(silent){
+  if(!syncOn()||pulling)return;
+  pulling=true;if(!silent)setSyncStatus('Sincronizando…');
+  try{
+    const r=await fetch(S.syncUrl,{method:'GET'});
+    const data=await r.json();
+    mergeRemote(data);try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}
+    renderAll();
+    setSyncStatus('✓ Sincronizado '+new Date().toLocaleTimeString('es-GT'));
+  }catch(e){setSyncStatus('⚠ Sin conexión con la hoja; se usa la copia local.');}
+  pulling=false;
+}
+function schedulePush(){if(!syncOn())return;clearTimeout(pushT);pushT=setTimeout(push,1400);}
+async function push(){
+  if(!syncOn())return;
+  try{
+    const r=await fetch(S.syncUrl,{method:'POST',body:stripForSync()});
+    const data=await r.json();
+    mergeRemote(data);try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}
+    renderSaved();recompute();
+    setSyncStatus('✓ Guardado en la nube '+new Date().toLocaleTimeString('es-GT'));
+  }catch(e){setSyncStatus('⚠ No se pudo guardar en la nube; quedó guardado en este dispositivo.');}
+}
+$('syncSave').addEventListener('click',()=>{
+  const u=$('syncUrl').value.trim();
+  if(u&&!/^https?:\/\//.test(u)){toast('La URL no parece válida (debe empezar con https://)','warn');return;}
+  S.syncUrl=u;save();
+  if(syncOn()){setSyncStatus('Conectando…');pull().then(push);startAuto();toast('Conectado a la hoja de Google');}
+  else setSyncStatus('Sin conectar (los datos se guardan solo en este dispositivo).');
+});
+$('syncNow').addEventListener('click',()=>{if(!syncOn()){toast('Primero pegue la URL y toque Conectar','warn');return;}pull().then(push);});
+
+let autoStarted=false;
+function startAuto(){if(autoStarted||!syncOn())return;autoStarted=true;
+  setInterval(()=>pull(true),45000);
+  window.addEventListener('focus',()=>pull(true));
+}
 function renderAll(){renderHeader();renderSaved();renderAsis();renderPend();renderCheck();recompute();}
 bindForm();renderAll();
+if(syncOn()){setSyncStatus('Conectando…');pull().then(push);startAuto();}
+
 </script>
 </body>
 </html>
